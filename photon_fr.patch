@@ -1,0 +1,300 @@
+diff --git a/app/src/main/java/com/inferno/gallery/GalleryApplication.kt b/app/src/main/java/com/inferno/gallery/GalleryApplication.kt
+index 6229a1f..5c51316 100644
+--- a/app/src/main/java/com/inferno/gallery/GalleryApplication.kt
++++ b/app/src/main/java/com/inferno/gallery/GalleryApplication.kt
+@@ -221,7 +221,7 @@ class GalleryApplication : Application(), SingletonImageLoader.Factory, androidx
+             }
+             .memoryCache {
+                 coil3.memory.MemoryCache.Builder()
+-                    .maxSizePercent(context, 0.15) // Cap RAM cache at 15% of heap (~115MB on 768MB devices) to preserve headroom for UI & Compose
++                    .maxSizePercent(context, 0.25) // Plus de vignettes gardées en RAM : moins de redécodages au défilement
+                     .build()
+             }
+             .diskCache {
+diff --git a/app/src/main/java/com/inferno/gallery/data/SettingsRepository.kt b/app/src/main/java/com/inferno/gallery/data/SettingsRepository.kt
+index 5be3dc1..2849daa 100644
+--- a/app/src/main/java/com/inferno/gallery/data/SettingsRepository.kt
++++ b/app/src/main/java/com/inferno/gallery/data/SettingsRepository.kt
+@@ -1145,7 +1145,7 @@ class SettingsRepository private constructor(private val context: Context) {
+ 
+     val thumbnailCornerRadiusFlow: Flow<Float> = context.dataStore.data
+         .map { preferences ->
+-            (preferences[THUMBNAIL_CORNER_RADIUS] ?: 0f).coerceIn(0f, 16f)
++            (preferences[THUMBNAIL_CORNER_RADIUS] ?: 12f).coerceIn(0f, 16f)
+         }
+ 
+     suspend fun updateThumbnailCornerRadius(radius: Float) {
+diff --git a/app/src/main/java/com/inferno/gallery/data/ai/FrenchQuery.kt b/app/src/main/java/com/inferno/gallery/data/ai/FrenchQuery.kt
+new file mode 100644
+index 0000000..caf4110
+--- /dev/null
++++ b/app/src/main/java/com/inferno/gallery/data/ai/FrenchQuery.kt
+@@ -0,0 +1,25 @@
++package com.inferno.gallery.data.ai
++
++import java.text.Normalizer
++import java.util.Locale
++
++/** Traduit les mots français courants en anglais avant l'encodage MobileCLIP. */
++object FrenchQuery {
++    private val words = mapOf("chien" to "dog", "chat" to "cat", "plage" to "beach", "mer" to "sea", "montagne" to "mountain", "neige" to "snow", "enneige" to "snowy", "foret" to "forest", "arbre" to "tree", "fleur" to "flower", "lac" to "lake", "riviere" to "river", "ciel" to "sky", "nuage" to "cloud", "coucher" to "sunset", "soleil" to "sun", "nuit" to "night", "ville" to "city", "rue" to "street", "maison" to "house", "voiture" to "car", "velo" to "bicycle", "train" to "train", "avion" to "airplane", "bateau" to "boat", "personne" to "person", "homme" to "man", "femme" to "woman", "enfant" to "child", "bebe" to "baby", "famille" to "family", "anniversaire" to "birthday", "mariage" to "wedding", "repas" to "meal", "nourriture" to "food", "gateau" to "cake", "boisson" to "drink", "oiseau" to "bird", "cheval" to "horse", "vache" to "cow", "insecte" to "insect", "champ" to "field", "prairie" to "meadow", "marais" to "marsh", "sol" to "soil", "eau" to "water", "pluie" to "rain", "glacier" to "glacier", "sentier" to "trail", "course" to "running", "ski" to "skiing", "capture" to "screenshot", "ecran" to "screen", "recu" to "receipt", "facture" to "invoice", "carte" to "map", "plan" to "plan", "livre" to "book", "ordinateur" to "computer", "telephone" to "phone", "rouge" to "red", "bleu" to "blue", "vert" to "green", "jaune" to "yellow", "noir" to "black", "blanc" to "white")
++    private val stop = setOf("le", "la", "les", "l", "un", "une", "des", "de", "du", "d", "a", "au", "aux", "en", "sur", "dans", "avec", "et", "mon", "ma", "mes")
++
++    fun toEnglish(query: String): String {
++        if (Locale.getDefault().language != "fr") return query
++        val tokens = Normalizer.normalize(query.lowercase(Locale.ROOT), Normalizer.Form.NFD)
++            .replace(Regex("\\p{M}+"), "")
++            .split(Regex("[^a-z0-9]+"))
++            .filter { it.isNotEmpty() && it !in stop }
++        var found = false
++        val out = tokens.map { t ->
++            val en = words[t] ?: words[t.removeSuffix("s")] ?: words[t.removeSuffix("e")] ?: words[t.removeSuffix("es")]
++            if (en != null) found = true
++            en ?: t
++        }
++        return if (found) out.joinToString(" ") else query
++    }
++}
+diff --git a/app/src/main/java/com/inferno/gallery/data/ai/SmartSearchEngine.kt b/app/src/main/java/com/inferno/gallery/data/ai/SmartSearchEngine.kt
+index 25e2cc7..8e4fe24 100644
+--- a/app/src/main/java/com/inferno/gallery/data/ai/SmartSearchEngine.kt
++++ b/app/src/main/java/com/inferno/gallery/data/ai/SmartSearchEngine.kt
+@@ -470,7 +470,7 @@ class SmartSearchEngine(private val context: Context) {
+     fun isLoaded(): Boolean = textSessionGate.isLoaded() && visionSessionGate.isLoaded()
+ 
+     fun encodeText(query: String): FloatArray {
+-        val cleanQuery = query.trim().replace(WHITESPACE_REGEX, " ")
++        val cleanQuery = FrenchQuery.toEnglish(query.trim().replace(WHITESPACE_REGEX, " "))
+         if (cleanQuery.isEmpty()) return FloatArray(EMBEDDING_DIM)
+ 
+         val cacheKey = cleanQuery.lowercase(Locale.ROOT)
+diff --git a/app/src/main/java/com/inferno/gallery/ui/components/NativePhotonGrid.kt b/app/src/main/java/com/inferno/gallery/ui/components/NativePhotonGrid.kt
+index 6f30c0f..dde41d6 100644
+--- a/app/src/main/java/com/inferno/gallery/ui/components/NativePhotonGrid.kt
++++ b/app/src/main/java/com/inferno/gallery/ui/components/NativePhotonGrid.kt
+@@ -389,7 +389,7 @@ fun NativePhotonGrid(
+                     gridLayoutManager.spanSizeLookup.isSpanIndexCacheEnabled = true
+ 
+                     // Clean 2dp on phones, 5dp breathable spacing on tablets/wide screens
+-                    val targetSpacingDp = if (ctx.resources.configuration.screenWidthDp >= 600) 5f else 2f
++                    val targetSpacingDp = if (ctx.resources.configuration.screenWidthDp >= 600) 6f else 4f
+                     val spacingPx = (targetSpacingDp * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                     addItemDecoration(GridSpacingItemDecoration(spacingPx) { gridLayoutManager.spanCount })
+ 
+diff --git a/app/src/main/java/com/inferno/gallery/ui/theme/Shape.kt b/app/src/main/java/com/inferno/gallery/ui/theme/Shape.kt
+index ddd7a6e..35a6aeb 100644
+--- a/app/src/main/java/com/inferno/gallery/ui/theme/Shape.kt
++++ b/app/src/main/java/com/inferno/gallery/ui/theme/Shape.kt
+@@ -32,13 +32,13 @@ val ShapeNone: Shape = androidx.compose.ui.graphics.RectangleShape
+ val ShapeExtraSmall = RoundedCornerShape(4.dp)
+ 
+ // ── Family: Small (8dp — menus, small controls) ──────────────────────────────
+-val ShapeSmall = RoundedCornerShape(8.dp)
++val ShapeSmall = RoundedCornerShape(12.dp)
+ 
+ // ── Family: Medium (12dp — cards, inputs) ────────────────────────────────────
+-val ShapeMedium = RoundedCornerShape(12.dp)
++val ShapeMedium = RoundedCornerShape(18.dp)
+ 
+ // ── Family: Large (16dp — cards, media containers) ───────────────────────────
+-val ShapeLarge = RoundedCornerShape(16.dp)
++val ShapeLarge = RoundedCornerShape(24.dp)
+ 
+ // ── Family: Large increased (20dp — featured cards; Expressive) ──────────────
+ val ShapeLargeIncreased = RoundedCornerShape(20.dp)
+diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
+index 49e0a92..8d210a6 100644
+--- a/app/src/main/res/values-fr/strings.xml
++++ b/app/src/main/res/values-fr/strings.xml
+@@ -573,4 +573,191 @@ Vous ne pourrez plus détecter de nouveaux visages sans le retélécharger. Les
+     <string name="toast_vault_deleted">Supprimé définitivement</string>
+     <string name="toast_select_at_least_two_photos">Sélectionnez au moins 2 photos</string>
+     <string name="toast_share_strip_failed">Impossible de supprimer les métadonnées en toute sécurité ; partage annulé pour protéger votre vie privée</string>
++    <string name="search_media_motion_photos">Photos animées</string>
++    <string name="search_date_last_7_days">7 derniers jours</string>
++    <string name="search_date_last_30_days">30 derniers jours</string>
++    <string name="search_date_this_year">Cette année</string>
++    <string name="search_date_last_year">L’année dernière</string>
++    <string name="search_doc_payments">Paiements</string>
++    <string name="search_doc_ids">Pièces d’identité et cartes</string>
++    <string name="search_doc_events">Billets et événements</string>
++    <string name="search_doc_books">Livres et pages</string>
++    <string name="search_doc_social">Publications sociales</string>
++    <string name="search_bar_hint">Rechercher photos, personnes, texte…</string>
++    <string name="search_recent_title">Recherches récentes</string>
++    <string name="search_banner_downloading_title">Téléchargement du modèle de recherche IA…</string>
++    <string name="search_banner_downloading_sub">%1$d%% terminé</string>
++    <string name="search_banner_not_setup_title">Recherche visuelle IA non configurée</string>
++    <string name="search_banner_not_setup_sub">Téléchargez le modèle (~386 Mo) pour chercher scènes et objets</string>
++    <string name="search_banner_indexing_title">Indexation des photos pour la recherche IA</string>
++    <string name="search_banner_indexing_sub">%1$d / %2$d photos prêtes (%3$d%%)</string>
++    <string name="search_banner_unindexed_title">Indexer les photos pour la recherche visuelle</string>
++    <string name="search_banner_unindexed_sub">Lancez l’indexation sur l’appareil pour chercher n’importe quelle scène</string>
++    <string name="search_banner_partial_title">%1$d photos sur %2$d indexées par l’IA</string>
++    <string name="search_banner_partial_sub">Les %1$d photos restantes n’apparaîtront pas encore dans les résultats visuels</string>
++    <string name="search_banner_btn_setup">Configurer</string>
++    <string name="search_banner_btn_index">Indexer</string>
++    <string name="search_empty_filters_only">Aucun média ne correspond aux %1$d filtres actifs. Retirez-en un.</string>
++    <string name="search_empty_query_with_filters_one">Aucun résultat pour « %1$s » avec 1 filtre actif.</string>
++    <string name="search_empty_query_with_filters_many">Aucun résultat pour « %1$s » avec %2$d filtres actifs.</string>
++    <string name="search_empty_no_model">Aucun nom de fichier ni texte trouvé. Configurez la recherche IA dans les réglages pour chercher des scènes comme « %1$s ».</string>
++    <string name="search_empty_not_indexed">L’indexation visuelle n’a pas encore été lancée. Indexez vos photos ou essayez un nom ou une date.</string>
++    <string name="search_empty_still_indexing">Indexation visuelle en cours (%1$d / %2$d). Certaines scènes manquent encore.</string>
++    <string name="search_empty_no_matching_media">Aucun média correspondant</string>
++    <string name="search_btn_setup_ai">Configurer la recherche IA</string>
++    <string name="search_btn_index_photos">Indexer les photos</string>
++    <string name="search_cat_all">Tout</string>
++    <string name="search_cat_ocr">Texte (OCR)</string>
++    <string name="search_cat_file_name">Nom de fichier</string>
++    <string name="search_cat_format">Format</string>
++    <string name="search_cat_visual">Visuel</string>
++    <string name="search_cat_albums">Albums</string>
++    <string name="search_cat_location">Lieu</string>
++    <string name="search_cat_date">Date</string>
++    <string name="search_summary_all_with_albums">%1$s · %2$s</string>
++    <string name="search_result_one">1 résultat</string>
++    <string name="search_result_many">%1$d résultats</string>
++    <string name="search_person_one">1 personne</string>
++    <string name="search_person_many">%1$d personnes</string>
++    <string name="search_filter_date">Date</string>
++    <string name="search_filter_person_numbered">Personne nº %1$d</string>
++    <string name="search_filter_doc">Document</string>
++    <string name="search_filter_multi_summary">%1$s +%2$d</string>
++    <string name="search_filter_custom">Personnalisé</string>
++    <string name="search_filter_custom_ellipsis">Personnalisé…</string>
++    <string name="search_filter_media_type">Type de média</string>
++    <string name="search_filter_doc_type">Type de document</string>
++    <string name="search_filter_together">Ensemble sur la photo</string>
++    <string name="search_filter_any">Peu importe</string>
++    <string name="search_filter_album">Album</string>
++    <string name="search_filter_location">Lieu</string>
++    <string name="search_filter_show_results">Afficher les résultats</string>
++    <string name="search_match_ocr_one">1 correspondance de texte</string>
++    <string name="search_match_ocr_many">%1$d correspondances de texte</string>
++    <string name="search_match_name_one">1 correspondance de nom de fichier</string>
++    <string name="search_match_name_many">%1$d correspondances de nom de fichier</string>
++    <string name="search_match_format_one">1 correspondance de format</string>
++    <string name="search_match_format_many">%1$d correspondances de format</string>
++    <string name="search_match_visual_one">1 correspondance visuelle</string>
++    <string name="search_match_visual_many">%1$d correspondances visuelles</string>
++    <string name="search_match_album_one">1 correspondance d’album</string>
++    <string name="search_match_album_many">%1$d correspondances d’album</string>
++    <string name="search_match_location_one">1 correspondance de lieu</string>
++    <string name="search_match_location_many">%1$d correspondances de lieu</string>
++    <string name="search_match_date_one">1 correspondance de date</string>
++    <string name="search_match_date_many">%1$d correspondances de date</string>
++    <string name="setting_dock_pill_labels">Texte dans la barre</string>
++    <string name="setting_dock_pill_labels_sub">Petits libellés sous les icônes de la barre flottante</string>
++    <string name="setting_dock_position">Position de la barre sur grand écran</string>
++    <string name="setting_dock_position_sub">Emplacement de la barre flottante sur tablette et grand écran</string>
++    <string name="setting_exif_strip_action_title">Suppression des données EXIF</string>
++    <string name="setting_exif_strip_action_desc">Comportement par défaut lors du retrait des métadonnées</string>
++    <string name="setting_exif_strip_action_ask">Toujours demander</string>
++    <string name="setting_exif_strip_action_copy">Toujours créer une copie</string>
++    <string name="setting_exif_strip_action_overwrite">Toujours remplacer l’original</string>
++    <string name="setting_memories_excluded_folders">Dossiers des souvenirs</string>
++    <string name="setting_memories_excluded_all">Tous les dossiers sont affichés</string>
++    <string name="setting_memories_excluded_count_one">1 dossier exclu des souvenirs</string>
++    <string name="setting_memories_excluded_count_many">%1$d dossiers exclus des souvenirs</string>
++    <string name="setting_memories_excluded_desc">Désactivez des dossiers pour écarter captures, téléchargements ou images web des souvenirs.</string>
++    <string name="setting_feed_organization_title">Organisation du fil</string>
++    <string name="setting_tap_to_set">Toucher pour définir</string>
++    <string name="setting_corner_sharp">Droits</string>
++    <string name="setting_corner_subtle">Discrets</string>
++    <string name="setting_corner_balanced">Équilibrés</string>
++    <string name="setting_corner_rounded">Arrondis</string>
++    <string name="setting_corner_soft">Très doux</string>
++    <string name="setting_dock_label_style">Style des libellés</string>
++    <string name="setting_dock_label_icons">Icônes seules</string>
++    <string name="setting_dock_label_active">Onglet actif</string>
++    <string name="setting_dock_label_all">Tous les libellés</string>
++    <string name="setting_dock_label_active_sub">Seul l’onglet sélectionné affiche son libellé</string>
++    <string name="setting_dock_preview_hint">Aperçu · Touchez les onglets pour tester</string>
++    <string name="setting_memories_style_title">Présentation des souvenirs</string>
++    <string name="setting_memories_style_stories">Stories</string>
++    <string name="setting_memories_style_stories_desc">Rangée de cartes verticales montrant plusieurs souvenirs</string>
++    <string name="setting_memories_style_spotlight">À la une</string>
++    <string name="setting_memories_style_spotlight_desc">Grande carte, avec les souvenirs voisins visibles sur les côtés</string>
++    <string name="setting_pinned_albums_style_title">Présentation des albums épinglés</string>
++    <string name="setting_pinned_albums_style_default">Par défaut</string>
++    <string name="setting_pinned_albums_style_default_desc">Rangée horizontale de tuiles aux formes variées</string>
++    <string name="setting_pinned_albums_style_portrait">Portrait</string>
++    <string name="setting_pinned_albums_style_portrait_desc">Rangée horizontale de grandes cartes verticales</string>
++    <string name="setting_pinned_albums_style_spotlight">À la une</string>
++    <string name="setting_pinned_albums_style_spotlight_desc">Carrousel large avec les albums voisins visibles</string>
++    <string name="setting_photo_stacks">Piles de photos</string>
++    <string name="setting_photo_stacks_sub">Regrouper rafales et photos similaires sous la meilleure vignette</string>
++    <string name="setting_folders_to_index">Dossiers à indexer</string>
++    <string name="setting_palette_material_you">Fond d’écran système (Material You)</string>
++    <string name="setting_palette_custom_active">Couleur personnalisée active</string>
++    <string name="setting_typography_title">Typographie</string>
++    <string name="setting_corner_radius_dp">%1$d dp</string>
++    <string name="setting_default_startup_tab">Onglet de démarrage</string>
++    <string name="setting_default_startup_tab_sub">Onglet ouvert au lancement de Photon Gallery</string>
++    <string name="setting_media_viewer_playback_title">Visionneuse et lecture</string>
++    <string name="setting_backup_restore_title">Sauvegarde et restauration</string>
++    <string name="setting_backup_title">Sauvegarder les réglages</string>
++    <string name="setting_backup_sub">Exporter préférences, thème et mise en page dans un fichier JSON</string>
++    <string name="setting_restore_title">Restaurer les réglages</string>
++    <string name="setting_restore_sub">Importer les préférences d’une sauvegarde Photon Gallery</string>
++    <string name="setting_viewer_text_selection_title">Sélection de texte dans la visionneuse</string>
++    <string name="setting_viewer_text_selection_sub">Afficher le bouton de reconnaissance de texte hors ligne</string>
++    <string name="video_trim_title">Découper la vidéo</string>
++    <string name="video_trim_export_frame">Exporter l’image</string>
++    <string name="video_trim_save_copy">Enregistrer une copie</string>
++    <string name="video_trim_save_copy_sub">Conserver l’original et enregistrer l’extrait dans Movies/Photon Gallery</string>
++    <string name="video_trim_replace_original">Remplacer l’original</string>
++    <string name="video_trim_replace_original_sub">Écraser la vidéo existante par l’extrait</string>
++    <string name="video_trim_exporting">Découpage en cours…</string>
++    <string name="video_trim_saved_copy">Extrait enregistré dans Movies/Photon Gallery</string>
++    <string name="video_trim_replaced">Vidéo originale remplacée</string>
++    <string name="video_trim_failed">Échec du découpage</string>
++    <string name="video_frame_saved">Image enregistrée dans Pictures/Photon Gallery</string>
++    <string name="video_frame_failed">Échec de l’export de l’image</string>
++    <string name="video_trim_tab_trim">Découper</string>
++    <string name="video_trim_tab_crop">Recadrer</string>
++    <string name="video_trim_tab_adjust">Ajuster</string>
++    <string name="video_trim_tab_speed">Vitesse</string>
++    <string name="video_trim_tab_transform">Pivoter</string>
++    <string name="video_trim_tab_audio">Audio</string>
++    <string name="video_trim_tab_quality">Exporter</string>
++    <string name="video_trim_crop_badge">Recadrée</string>
++    <string name="video_trim_crop_free">Libre</string>
++    <string name="video_trim_crop_reset">Réinitialiser</string>
++    <string name="video_trim_adj_brightness">Luminosité</string>
++    <string name="video_trim_adj_contrast">Contraste</string>
++    <string name="video_trim_adj_saturation">Saturation</string>
++    <string name="video_trim_adj_badge">Couleur</string>
++    <string name="video_trim_audio_volume">Volume</string>
++    <string name="video_trim_set_start">Début</string>
++    <string name="video_trim_set_end">Fin</string>
++    <string name="video_trim_rotate">Pivoter 90°</string>
++    <string name="video_trim_flip_h">Miroir H</string>
++    <string name="video_trim_flip_v">Miroir V</string>
++    <string name="video_trim_reset">Réinitialiser</string>
++    <string name="video_trim_muted">Muet</string>
++    <string name="video_trim_audio_on">Son</string>
++    <string name="video_trim_original_quality">Originale</string>
++    <string name="video_controls_title">Commandes vidéo</string>
++    <string name="video_playback_speed">Vitesse de lecture</string>
++    <string name="video_speed_normal">Normale</string>
++    <string name="video_rotation_label">Rotation</string>
++    <string name="video_loop_playback">Lecture en boucle</string>
++    <string name="video_loop_playback_sub">Relancer la vidéo automatiquement</string>
++    <string name="video_aspect_mode">Format d’affichage</string>
++    <string name="video_aspect_fit_sub">Vidéo entière visible</string>
++    <string name="video_aspect_fill_sub">Recadrée pour remplir l’écran</string>
++    <string name="video_aspect_fit">Ajuster</string>
++    <string name="video_aspect_fill">Remplir</string>
++    <string name="video_seek_backward_s">-%1$d s</string>
++    <string name="video_seek_forward_s">+%1$d s</string>
++    <string name="video_fps_format">%1$d i/s</string>
++    <string name="video_audio_muted_cd">Son coupé</string>
++    <string name="video_audio_on_cd">Son activé</string>
++    <string name="video_zoom_reset">%1$.1f×  Réinitialiser</string>
++    <string name="video_frame_saved_format">%1$s enregistré dans la galerie</string>
++    <string name="video_frame_saved_count">%1$d images enregistrées dans la galerie</string>
++    <string name="video_frame_number">Image %1$d</string>
++    <string name="video_save_frame_fmt">Enregistrer l’image (%1$s)</string>
++    <string name="video_save_another_fmt">Enregistrer une autre (%1$d)</string>
+ </resources>
